@@ -1,5 +1,9 @@
 name: RenkuOS PR 1019 I2C-HID driver (hrev60072+631)
 
+concurrency:
+  group: renkuos-pr1019-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches:
@@ -30,7 +34,9 @@ jobs:
           echo "RenkuOS source commit: ${actual}"
           test "${actual}" = "${expected}"
           # This source commit is the hrev60072+631 tree used by the laptop.
-          printf '%s\\n' 'hrev60072+631' > BUILD_REVISION.txt
+          cat > BUILD_REVISION.txt <<'EOF'
+          hrev60072+631
+          EOF
 
       - name: Backport the upstream Precision Touchpad handler
         shell: bash
@@ -55,6 +61,12 @@ jobs:
             cd renku-source
             export HAIKU_REVISION="$(cat ../BUILD_REVISION.txt)"
             echo "Compiling for HAIKU_REVISION=${HAIKU_REVISION}"
+            # Jam does not reliably import this shell variable. Its documented
+            # override is build/jam/UserBuildConfig, so define it explicitly.
+            cat > build/jam/UserBuildConfig <<EOF
+            HAIKU_REVISION = "${HAIKU_REVISION}" ;
+            EOF
+            grep -F 'HAIKU_REVISION' build/jam/UserBuildConfig
             mkdir -p generated
             cd generated
             ../configure --target-arch x86_64

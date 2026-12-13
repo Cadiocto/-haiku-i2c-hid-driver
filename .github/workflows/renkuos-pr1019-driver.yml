@@ -53,6 +53,8 @@ jobs:
             echo '=== RenkuOS Precision Touchpad PR #1019 backport ==='
             echo "Target kernel revision: $(cat BUILD_REVISION.txt)"
             cd renku-source
+            export HAIKU_REVISION="$(cat ../BUILD_REVISION.txt)"
+            echo "Compiling for HAIKU_REVISION=${HAIKU_REVISION}"
             mkdir -p generated
             cd generated
             ../configure --target-arch x86_64

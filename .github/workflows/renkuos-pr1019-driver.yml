@@ -112,45 +112,45 @@ jobs:
               echo 'ERROR: Jam dependency graph did not resolve.'
               exit 1
             fi
-            if grep -E 'application\\.rsrc|mime_db' "$plan"; then
+            if grep -E 'application\.rsrc|mime_db' "$plan"; then
               echo 'ERROR: unrelated MIME database entered the i2c_hid dependency graph.'
               exit 1
             fi
-            if grep -E 'haiku_host|/boot/develop/lib/x86/kernel\\.so' "$plan"; then
+            if grep -E 'haiku_host|/boot/develop/lib/x86/kernel\.so' "$plan"; then
               echo 'ERROR: refusing to link against the build VM kernel ABI.'
               exit 1
             fi
-            if ! grep -E 'kernel\\.so' "$plan" >/dev/null; then
+            if ! grep -E 'kernel\.so' "$plan" >/dev/null; then
               echo 'ERROR: pinned source kernel.so is not part of the link graph.'
               exit 1
             fi
-            if ! grep -E 'Slab\\.cpp' "$plan" >/dev/null; then
+            if ! grep -E 'Slab\.cpp' "$plan" >/dev/null; then
               echo 'ERROR: expected pinned kernel dependency was not resolved.'
               exit 1
             fi
-            if ! grep -E 'TouchpadProtocolHandler\\.(cpp|o)' "$plan" >/dev/null; then
+            if ! grep -E 'TouchpadProtocolHandler\.(cpp|o)' "$plan" >/dev/null; then
               echo 'ERROR: Precision Touchpad handler is missing from the Jam graph.'
               exit 1
             fi
 
-            slab_command="$(grep -E ' -c .*Slab\\.cpp' "$plan" | head -n 1 || true)"
+            slab_command="$(grep -E ' -c .*Slab\.cpp' "$plan" | head -n 1 || true)"
             if [ -z "$slab_command" ]; then
               echo 'ERROR: Jam dry-run did not expose the Slab.cpp compile command.'
               exit 1
             fi
-            if printf '%s\\n' "$slab_command" | grep -q -- '-Werror'; then
+            if printf '%s\n' "$slab_command" | grep -q -- '-Werror'; then
               echo 'ERROR: Slab.o warning override did not take effect.'
-              printf '%s\\n' "$slab_command"
+              printf '%s\n' "$slab_command"
               exit 1
             fi
             touchpad_command="$(grep -E ' -c .*TouchpadProtocolHandler\\.cpp' "$plan" | head -n 1 || true)"
-            if [ -z "$touchpad_command" ] || ! printf '%s\\n' "$touchpad_command" | grep -q -- '-Werror'; then
+            if [ -z "$touchpad_command" ] || ! printf '%s\n' "$touchpad_command" | grep -q -- '-Werror'; then
               echo 'ERROR: driver sources are not being compiled with -Werror.'
-              printf '%s\\n' "$touchpad_command"
+              printf '%s\n' "$touchpad_command"
               exit 1
             fi
             echo 'Jam preflight PASS: pinned kernel, touchpad handler, no MIME DB, strict driver warnings.'
-            grep -E 'kernel\\.so|Slab\\.cpp|TouchpadProtocolHandler' "$plan" | tail -n 20
+            grep -E 'kernel\.so|Slab\.cpp|TouchpadProtocolHandler' "$plan" | tail -n 20
 
             echo '=== Compile the I2C-HID kernel addon ==='
             jam -q -sHAIKU_OUTPUT_DIR="$TOP/generated" i2c_hid

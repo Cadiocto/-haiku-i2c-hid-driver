@@ -21,7 +21,7 @@ The build is implemented in the checked-in script `patches/build_renku_pr1019.sh
 
 - `HAIKU_REVISION` is set to `hrev60072+631`.
 - `PLATFORM` remains `haiku`; `kernel.so` is built from the exact pinned source tree. No kernel library from the build VM is used.
-- `DONT_USE_BEOS_RULES` is enabled only on `i2c_hid`, avoiding unrelated MIME metadata such as `application.rsrc`.
+- `DONT_USE_BEOS_RULES` is enabled on `i2c_hid` and the two exact `KernelLd` helpers used by this target (`linkhack.so` and `kernel_x86_64`). Their source Jamfile rules otherwise invoke `MimeSet` and pull in the unrelated MIME database. No source or ABI code is changed.
 - The pinned 2026-11 kernel predates the GCC 13.3 toolchain. Kernel-subtree warnings remain visible but are non-fatal; input-driver sources, including `TouchpadProtocolHandler.cpp`, retain warnings-as-errors.
 - The Jam dry-run rejects a MIME DB dependency, preinstalled kernel ABI, missing source `kernel.so`, missing `Slab.cpp`, or missing Precision Touchpad handler.
 - The host job independently verifies the build marker, non-empty output, ELF64 x86_64 header, and SHA-256 before packaging.

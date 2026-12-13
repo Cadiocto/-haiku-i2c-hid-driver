@@ -40,7 +40,10 @@ command -v wget >/dev/null
 
 cat > build/jam/UserBuildConfig <<EOF
 HAIKU_REVISION = "${HAIKU_REVISION}" ;
-DONT_USE_BEOS_RULES on i2c_hid = true ;
+# Focused driver builds need no file attributes on the driver or the
+# kernel import targets linked by it. KernelLd otherwise invokes MimeSet,
+# which pulls the unrelated full MIME database into this build graph.
+DONT_USE_BEOS_RULES on i2c_hid linkhack.so kernel_x86_64 = true ;
 SetConfigVar WARNINGS : HAIKU_TOP src system kernel : 1 : global ;
 EOF
 grep -F 'HAIKU_REVISION' build/jam/UserBuildConfig

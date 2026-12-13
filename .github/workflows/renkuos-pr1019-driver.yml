@@ -68,8 +68,14 @@ jobs:
             # This kernel add-on does not need BeOS MIME/file attributes. Skipping
             # SetType/MimeSet/SetVersion avoids pulling in the unrelated MIME DB.
             DONT_USE_BEOS_RULES on i2c_hid = true ;
+            # Build the add-on against the installed kernel import library instead
+            # of rebuilding the whole kernel.so from source.
+            PLATFORM on i2c_hid = haiku_host ;
+            SUPPORTED_PLATFORMS on i2c_hid = haiku_host ;
             EOF
             grep -F 'HAIKU_REVISION' build/jam/UserBuildConfig
+            test -s /boot/develop/lib/x86/kernel.so
+            ls -lh /boot/develop/lib/x86/kernel.so
             mkdir -p generated
             cd generated
             ../configure --target-arch x86_64

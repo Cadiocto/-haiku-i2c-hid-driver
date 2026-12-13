@@ -1,4 +1,4 @@
-name: RenkuOS PR 1019 I2C-HID driver
+name: RenkuOS PR 1019 I2C-HID driver (hrev60072+631)
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    name: Build RenkuOS i2c_hid (x86_64)
+    name: Build compatible RenkuOS i2c_hid (x86_64)
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -21,129 +21,149 @@ jobs:
           fetch-depth: 0
           submodules: true
 
-      - name: Verify the pinned source and resolve its Haiku revision
-        id: source
+      - name: Verify the exact laptop source revision
         shell: bash
         run: |
           set -euo pipefail
-          expected="466de7735faad810518e6e50f3b0b3f870c0f38b"
+          expected="d8089a1293011471dcc71f2b8b0d03f430ecf339"
           actual="$(git -C renku-source rev-parse HEAD)"
           echo "RenkuOS source commit: ${actual}"
           test "${actual}" = "${expected}"
-          revision="$(git -C renku-source describe --dirty --tags --match='hrev*' --abbrev=1 \
-            | sed 's/-g[0-9a-z]\+//' | sed 's/-/+/g')"
-          test -n "${revision}"
-          echo "HAIKU_REVISION=${revision}" >> "$GITHUB_OUTPUT"
-          echo "Pinned source revision: ${revision}"
+          # This source commit is the hrev60072+631 tree used by the laptop.
+          printf '%s\\n' 'hrev60072+631' > BUILD_REVISION.txt
 
-      - name: Build only the I2C-HID kernel addon
+      - name: Backport the upstream Precision Touchpad handler
         shell: bash
-        env:
-          HAIKU_REVISION: ${{ steps.source.outputs.HAIKU_REVISION }}
         run: |
           set -euo pipefail
-          image="ghcr.io/renkuos/cross-compiler:x86_64-33d46bf5c300bd34cd07c596431e4545c754ac03"
-          docker pull "${image}"
-          docker run --rm \
-            -v "${GITHUB_WORKSPACE}:/workspace" \
-            -w /workspace/renku-source \
-            -e HAIKU_REVISION \
-            "${image}" bash -euo pipefail -c '
-              git config --global --add safe.directory /workspace/renku-source
-              mkdir -p generated.x86_64
-              cd generated.x86_64
-              ../configure \
-                --cross-tools-prefix "/tools/cross-tools-x86_64/bin/x86_64-unknown-haiku-" \
-                --distro-compatibility default
-              jam -q -j"$(nproc)" i2c_hid
-              addon="$(find . -type f -name i2c_hid | head -n 1)"
-              if [ -z "${addon}" ] || [ ! -s "${addon}" ]; then
-                echo "::error::i2c_hid build output not found"
-                find . -type f | grep -E "i2c_hid" || true
-                exit 1
-              fi
-              mkdir -p /workspace/out
-              cp -p "${addon}" /workspace/out/i2c_hid
-              file /workspace/out/i2c_hid
-              ls -lh /workspace/out/i2c_hid
-            '
+          python3 patches/apply_renku_pr1019.py renku-source
+          git -C renku-source diff --check
+          git -C renku-source diff --stat
 
-      - name: Create install and rollback scripts
+      - name: Build i2c_hid against Haiku R1 beta6 toolchain
+        uses: vmactions/haiku-vm@v1
+        with:
+          release: r1beta6
+          arch: x86_64
+          sync: rsync
+          prepare: |
+            pkgman install -y git python3.14 gcc_syslibs_devel
+          run: |
+            set -euo pipefail
+            echo '=== RenkuOS Precision Touchpad PR #1019 backport ==='
+            echo "Target kernel revision: $(cat BUILD_REVISION.txt)"
+            cd renku-source
+            mkdir -p generated
+            cd generated
+            ../configure --target-arch x86_64
+
+            echo '=== Prepare the pinned GCC syslibs package ==='
+            package_name=gcc_syslibs_devel-13.3.0_2023_08_10-6-x86_64
+            mkdir -p download "build_packages/$package_name"
+            wget -O "download/$package_name.hpkg" "https://haiku-buildpackages.cdn.haiku-os.org/packages/$package_name.hpkg"
+            /boot/system/bin/package extract -C "build_packages/$package_name" "download/$package_name.hpkg"
+            test -f "build_packages/$package_name/develop/lib/libsupc++.a"
+            touch "build_packages/$package_name"
+
+            echo '=== Compile the I2C-HID kernel addon ==='
+            jam -q i2c_hid
+            addon="$(find . -type f -name i2c_hid | head -n 1)"
+            if [ -z "${addon}" ] || [ ! -s "${addon}" ]; then
+              echo 'ERROR: i2c_hid build output not found'
+              find . -type f | grep -E 'i2c_hid' || true
+              exit 1
+            fi
+            cd ..
+            mkdir -p ../out
+            cp "${addon}" ../out/i2c_hid
+            ls -lh ../out/i2c_hid
+
+      - name: Fix output ownership
         shell: bash
-        env:
-          HAIKU_REVISION: ${{ steps.source.outputs.HAIKU_REVISION }}
         run: |
           set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" out
+
+      - name: Create guarded installer and rollback package
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s out/i2c_hid
+          REVISION="$(cat BUILD_REVISION.txt)"
           cat > out/BUILD_INFO.txt <<EOF
-          RenkuOS source commit: 466de7735faad810518e6e50f3b0b3f870c0f38b
-          PR #1019 commit: 869c70abfbb050a252b883e6cd5f13521e6b9640
+          RenkuOS base commit: d8089a1293011471dcc71f2b8b0d03f430ecf339
+          Upstream fix: PR #1019 (869c70abfbb050a252b883e6cd5f13521e6b9640)
+          Target kernel revision: ${REVISION}
           Architecture: x86_64
-          HAIKU_REVISION: ${HAIKU_REVISION}
-          Target file: /boot/system/add-ons/kernel/drivers/input/i2c_hid
+          Install overlay: /boot/home/config/non-packaged/add-ons/kernel/drivers/input/i2c_hid
           EOF
           cat > out/install.sh <<'EOF'
           #!/bin/sh
           set -eu
           DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-          TARGET="/boot/system/add-ons/kernel/drivers/input/i2c_hid"
-          BACKUP="${TARGET}.backup-pr1019"
-          EXPECTED="$(awk -F': ' '/^HAIKU_REVISION:/ {print $2}' "$DIR/BUILD_INFO.txt")"
+          EXPECTED="$(awk -F': ' '/^Target kernel revision:/ {print $2}' "$DIR/BUILD_INFO.txt")"
           RUNNING="$(uname -v | awk '{print $1}')"
+          TARGET_DIR="/boot/home/config/non-packaged/add-ons/kernel/drivers/input"
+          TARGET="$TARGET_DIR/i2c_hid"
           if [ "$(id -u)" -ne 0 ]; then
-            echo "Открой Terminal, выполни su, затем снова запусти install.sh от root."
+            echo "Открой Terminal, выполни su, затем запусти: sh ./install.sh"
             exit 1
           fi
           if [ "$RUNNING" != "$EXPECTED" ]; then
             echo "ОТКАЗ: версия ядра не совпадает."
             echo "Драйвер собран для: $EXPECTED"
             echo "Текущее ядро:       $RUNNING"
-            echo "Не заменяю системный модуль."
+            echo "Системные файлы не изменены."
             exit 2
           fi
-          if [ ! -f "$TARGET" ] || [ ! -s "$DIR/i2c_hid" ]; then
-            echo "Не найден исходный системный модуль или новый i2c_hid."
+          if [ ! -s "$DIR/i2c_hid" ]; then
+            echo "Не найден файл i2c_hid рядом с install.sh."
             exit 3
           fi
-          if [ -e "$BACKUP" ]; then
-            echo "Резервная копия уже существует: $BACKUP"
-            echo "Не перезаписываю её."
+          if [ -e "$TARGET" ]; then
+            echo "Уже существует неупакованный драйвер: $TARGET"
+            echo "Не перезаписываю его."
             exit 4
           fi
-          cp -p "$TARGET" "$BACKUP"
-          cp -p "$DIR/i2c_hid" "${TARGET}.new-pr1019"
-          mv "${TARGET}.new-pr1019" "$TARGET"
+          mkdir -p "$TARGET_DIR"
+          cp "$DIR/i2c_hid" "$TARGET.new"
+          chmod 755 "$TARGET.new"
+          mv "$TARGET.new" "$TARGET"
           sync
-          echo "Готово. Исходный драйвер сохранён в: $BACKUP"
+          echo "Установлен отдельный override-драйвер."
+          echo "Пакетный системный файл не изменён."
           echo "Перезагрузи RenkuOS."
           EOF
           cat > out/restore.sh <<'EOF'
           #!/bin/sh
           set -eu
-          TARGET="/boot/system/add-ons/kernel/drivers/input/i2c_hid"
-          BACKUP="${TARGET}.backup-pr1019"
+          TARGET_DIR="/boot/home/config/non-packaged/add-ons/kernel/drivers/input"
+          TARGET="$TARGET_DIR/i2c_hid"
           if [ "$(id -u)" -ne 0 ]; then
-            echo "Открой Terminal и выполни su перед запуском."
+            echo "Открой Terminal, выполни su, затем запусти: sh ./restore.sh"
             exit 1
           fi
-          if [ ! -f "$BACKUP" ]; then
-            echo "Резервная копия не найдена: $BACKUP"
+          if [ ! -f "$TARGET" ]; then
+            echo "Файл override-драйвера не найден: $TARGET"
             exit 2
           fi
-          cp -p "$BACKUP" "${TARGET}.restore-pr1019"
-          mv "${TARGET}.restore-pr1019" "$TARGET"
+          rm -f "$TARGET"
+          rmdir "$TARGET_DIR" 2>/dev/null || true
+          rmdir "$(dirname "$TARGET_DIR")" 2>/dev/null || true
           sync
-          echo "Исходный драйвер восстановлен. Перезагрузи RenkuOS."
+          echo "Override удалён. Системный драйвер RenkuOS восстановлен."
+          echo "Перезагрузи RenkuOS."
           EOF
-          chmod +x out/install.sh out/restore.sh
+          chmod 755 out/install.sh out/restore.sh
           (cd out && sha256sum i2c_hid > SHA256SUMS)
-          (cd out && zip -9 RenkuOS-i2c-hid-PR1019-x86_64.zip \
+          (cd out && zip -9 RenkuOS-i2c-hid-PR1019-hrev60072-631-x86_64.zip \
             i2c_hid install.sh restore.sh BUILD_INFO.txt SHA256SUMS)
-          ls -lh out/RenkuOS-i2c-hid-PR1019-x86_64.zip
+          unzip -l out/RenkuOS-i2c-hid-PR1019-hrev60072-631-x86_64.zip
 
       - name: Upload ready-to-use ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: RenkuOS-i2c-hid-PR1019-x86_64
-          path: out/RenkuOS-i2c-hid-PR1019-x86_64.zip
+          name: RenkuOS-i2c-hid-PR1019-hrev60072-631-x86_64
+          path: out/RenkuOS-i2c-hid-PR1019-hrev60072-631-x86_64.zip
           if-no-files-found: error
           retention-days: 14

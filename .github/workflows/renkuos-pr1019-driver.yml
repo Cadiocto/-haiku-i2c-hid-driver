@@ -143,7 +143,7 @@ jobs:
               printf '%s\n' "$slab_command"
               exit 1
             fi
-            touchpad_command="$(grep -E ' -c .*TouchpadProtocolHandler\\.cpp' "$plan" | head -n 1 || true)"
+            touchpad_command="$(grep -E ' -c .*TouchpadProtocolHandler\.cpp' "$plan" | head -n 1 || true)"
             if [ -z "$touchpad_command" ] || ! printf '%s\n' "$touchpad_command" | grep -q -- '-Werror'; then
               echo 'ERROR: driver sources are not being compiled with -Werror.'
               printf '%s\n' "$touchpad_command"

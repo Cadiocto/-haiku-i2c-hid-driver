@@ -65,6 +65,9 @@ jobs:
             # override is build/jam/UserBuildConfig, so define it explicitly.
             cat > build/jam/UserBuildConfig <<EOF
             HAIKU_REVISION = "${HAIKU_REVISION}" ;
+            # This kernel add-on does not need BeOS MIME/file attributes. Skipping
+            # SetType/MimeSet/SetVersion avoids pulling in the unrelated MIME DB.
+            DONT_USE_BEOS_RULES on i2c_hid = true ;
             EOF
             grep -F 'HAIKU_REVISION' build/jam/UserBuildConfig
             mkdir -p generated

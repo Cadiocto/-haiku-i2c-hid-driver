@@ -24,6 +24,7 @@ jobs:
         with:
           fetch-depth: 0
           submodules: true
+          persist-credentials: false
 
       - name: Verify the exact laptop source revision
         shell: bash
@@ -46,122 +47,140 @@ jobs:
           git -C renku-source diff --check
           git -C renku-source diff --stat
 
-      - name: Build i2c_hid against the pinned RenkuOS kernel tree
-        uses: vmactions/haiku-vm@v1
-        with:
-          release: r1beta6
-          arch: x86_64
-          sync: rsync
-          prepare: |
-            pkgman install -y git python3.14 gcc_syslibs_devel
-          run: |
-            set -euo pipefail
-            echo '=== RenkuOS Precision Touchpad PR #1019 backport ==='
-            echo "Target kernel revision: $(cat BUILD_REVISION.txt)"
-            cd renku-source
-            export HAIKU_REVISION="$(cat ../BUILD_REVISION.txt)"
-            echo "Compiling for HAIKU_REVISION=${HAIKU_REVISION}"
-            # Jam does not reliably import this shell variable. Its documented
-            # override is build/jam/UserBuildConfig, so define it explicitly.
-            cat > build/jam/UserBuildConfig <<EOF
-            HAIKU_REVISION = "${HAIKU_REVISION}" ;
-            # This kernel add-on does not need BeOS MIME/file attributes.
-            DONT_USE_BEOS_RULES on i2c_hid = true ;
-            # Keep PLATFORM=haiku: KernelAddon links to kernel.so built from this
-            # exact pinned tree, never the beta6 VM's installed kernel.so.
-            # The pinned 2026-11 kernel predates this GCC 13 toolchain. Preserve
-            # all kernel warnings, but do not turn legacy kernel warnings into
-            # build-stopping errors. The input-driver subtree remains Werror.
-            SetConfigVar WARNINGS : HAIKU_TOP src system kernel : 1 : global ;
-            EOF
-            grep -F 'HAIKU_REVISION' build/jam/UserBuildConfig
-            echo "=== Verify pinned target compiler ==="
-            gcc_version="$(gcc -dumpfullversion -dumpversion)"
-            gcc_machine="$(gcc -dumpmachine)"
-            echo "GCC version: ${gcc_version}"
-            echo "GCC target:  ${gcc_machine}"
-            test "${gcc_version}" = "13.3.0"
-            case "${gcc_machine}" in
-              *x86_64*haiku*) ;;
-              *) echo "Unexpected GCC target: ${gcc_machine}"; exit 1 ;;
-            esac
-            mkdir -p generated
-            cd generated
-            ../configure --target-arch x86_64
+      - name: Build i2c_hid with the pinned RenkuOS cross-toolchain
+        shell: bash
+        env:
+          CROSS_TOOLCHAIN_IMAGE: ghcr.io/renkuos/cross-compiler@sha256:4c3b2535cac7eb9e0b436e1386268728ca37e72b293b8f75c11927cc1dd1487f
+          HAIKU_REVISION: hrev60072+631
+        run: |
+          set -euo pipefail
+          REVISION="$(cat BUILD_REVISION.txt)"
+          EXPECTED_SOURCE="d8089a1293011471dcc71f2b8b0d03f430ecf339"
+          mkdir -p out
+          echo "Target source: ${EXPECTED_SOURCE}"
+          echo "Target kernel revision: ${REVISION}"
+          echo "Cross-toolchain image: ${CROSS_TOOLCHAIN_IMAGE}"
 
-            echo '=== Prepare the pinned GCC syslibs package ==='
-            package_name=gcc_syslibs_devel-13.3.0_2023_08_10-6-x86_64
-            mkdir -p download "build_packages/$package_name"
-            wget -O "download/$package_name.hpkg" "https://haiku-buildpackages.cdn.haiku-os.org/packages/$package_name.hpkg"
-            /boot/system/bin/package extract -C "build_packages/$package_name" "download/$package_name.hpkg"
-            test -f "build_packages/$package_name/develop/lib/libsupc++.a"
-            touch "build_packages/$package_name"
+          docker run --rm --init \
+            -v "${PWD}:/src" \
+            -w /src \
+            -e HAIKU_REVISION="${REVISION}" \
+            -e EXPECTED_SOURCE="${EXPECTED_SOURCE}" \
+            "${CROSS_TOOLCHAIN_IMAGE}" \
+            bash -s <<'CONTAINER_SCRIPT'
+          set -euo pipefail
 
-            echo '=== Prepare the isolated build output ==='
-            cd ..
-            TOP="$PWD"
-            mkdir -p "$TOP/../out"
-            cd src/add-ons/kernel/drivers/input/i2c_hid
+          git config --global --add safe.directory /src
+          git config --global --add safe.directory /src/renku-source
+          cd /src/renku-source
 
-            echo '=== Preflight: resolve the complete Jam dependency graph without compiling ==='
-            plan="$TOP/../out/JAM_PLAN.txt"
-            if ! jam -n -sHAIKU_OUTPUT_DIR="$TOP/generated" i2c_hid > "$plan" 2>&1; then
-              cat "$plan"
-              echo 'ERROR: Jam dependency graph did not resolve.'
-              exit 1
-            fi
-            if grep -E 'application\.rsrc|mime_db' "$plan"; then
-              echo 'ERROR: unrelated MIME database entered the i2c_hid dependency graph.'
-              exit 1
-            fi
-            if grep -E '/boot/develop/lib/x86/kernel\.so' "$plan"; then
-              echo 'ERROR: refusing to link against the build VM kernel ABI.'
-              exit 1
-            fi
-            if ! grep -E 'kernel\.so' "$plan" >/dev/null; then
-              echo 'ERROR: pinned source kernel.so is not part of the link graph.'
-              exit 1
-            fi
-            if ! grep -E 'Slab\.cpp' "$plan" >/dev/null; then
-              echo 'ERROR: expected pinned kernel dependency was not resolved.'
-              exit 1
-            fi
-            if ! grep -E 'TouchpadProtocolHandler\.(cpp|o)' "$plan" >/dev/null; then
-              echo 'ERROR: Precision Touchpad handler is missing from the Jam graph.'
-              exit 1
-            fi
+          actual_source="$(git rev-parse HEAD)"
+          echo "RenkuOS source commit: ${actual_source}"
+          test "${actual_source}" = "${EXPECTED_SOURCE}"
 
-            slab_command="$(grep -E ' -c .*Slab\.cpp' "$plan" | head -n 1 || true)"
-            if [ -z "$slab_command" ]; then
-              echo 'ERROR: Jam dry-run did not expose the Slab.cpp compile command.'
-              exit 1
-            fi
-            if printf '%s\n' "$slab_command" | grep -q -- '-Werror'; then
-              echo 'ERROR: Slab.o warning override did not take effect.'
-              printf '%s\n' "$slab_command"
-              exit 1
-            fi
-            touchpad_command="$(grep -E ' -c .*TouchpadProtocolHandler\.cpp' "$plan" | head -n 1 || true)"
-            if [ -z "$touchpad_command" ] || ! printf '%s\n' "$touchpad_command" | grep -q -- '-Werror'; then
-              echo 'ERROR: driver sources are not being compiled with -Werror.'
-              printf '%s\n' "$touchpad_command"
-              exit 1
-            fi
-            echo 'Jam preflight PASS: pinned kernel, touchpad handler, no MIME DB, strict driver warnings.'
-            grep -E 'kernel\.so|Slab\.cpp|TouchpadProtocolHandler' "$plan" | tail -n 20
+          echo "=== Verify pinned x86_64 Haiku cross-toolchain ==="
+          cross_prefix="/tools/cross-tools-x86_64/bin/x86_64-unknown-haiku-"
+          target_cc="${cross_prefix}gcc"
+          test -x "${target_cc}"
+          gcc_version="$("${target_cc}" -dumpfullversion -dumpversion)"
+          gcc_machine="$("${target_cc}" -dumpmachine)"
+          echo "Target compiler: ${target_cc}"
+          echo "GCC version: ${gcc_version}"
+          echo "GCC target:  ${gcc_machine}"
+          test "${gcc_version}" = "13.3.0"
+          test "${gcc_machine}" = "x86_64-unknown-haiku"
+          test -x /bin/package
+          command -v wget >/dev/null
 
-            echo '=== Compile the I2C-HID kernel addon ==='
-            jam -q -sHAIKU_OUTPUT_DIR="$TOP/generated" i2c_hid
-            addon="$(find "$TOP/generated" -type f -path '*/add-ons/kernel/drivers/input/i2c_hid/i2c_hid' | head -n 1)"
-            if [ -z "${addon}" ] || [ ! -s "${addon}" ]; then
-              echo 'ERROR: i2c_hid build output not found'
-              find "$TOP/generated" -type f | grep -E 'i2c_hid' || true
-              exit 1
-            fi
-            mkdir -p "$TOP/../out"
-            cp "${addon}" "$TOP/../out/i2c_hid"
-            ls -lh "$TOP/../out/i2c_hid"
+          cat > build/jam/UserBuildConfig <<EOF
+          HAIKU_REVISION = "${HAIKU_REVISION}" ;
+          # This kernel add-on does not need BeOS MIME/file attributes.
+          DONT_USE_BEOS_RULES on i2c_hid = true ;
+          # KernelAddon must link against kernel.so built from this pinned tree.
+          # The Nov 2026 kernel predates this GCC 13.3 toolchain. Preserve kernel
+          # warnings but do not make them fatal; the input-driver subtree stays Werror.
+          SetConfigVar WARNINGS : HAIKU_TOP src system kernel : 1 : global ;
+          EOF
+          grep -F 'HAIKU_REVISION' build/jam/UserBuildConfig
 
+          mkdir -p generated
+          cd generated
+          ../configure --cross-tools-prefix "${cross_prefix}" --distro-compatibility default
+
+          echo '=== Prepare the exact GCC 13.3 target syslibs package ==='
+          package_name=gcc_syslibs_devel-13.3.0_2023_08_10-6-x86_64
+          mkdir -p download "build_packages/${package_name}"
+          wget -O "download/${package_name}.hpkg" "https://haiku-buildpackages.cdn.haiku-os.org/packages/${package_name}.hpkg"
+          /bin/package extract -C "build_packages/${package_name}" "download/${package_name}.hpkg"
+          test -s "build_packages/${package_name}/develop/lib/libsupc++.a"
+          touch "build_packages/${package_name}"
+
+          echo '=== Preflight: resolve the complete Jam dependency graph without compiling ==='
+          cd ..
+          TOP="$PWD"
+          cd src/add-ons/kernel/drivers/input/i2c_hid
+          plan="$TOP/../out/JAM_PLAN.txt"
+          if ! jam -n -sHAIKU_OUTPUT_DIR="$TOP/generated" i2c_hid > "$plan" 2>&1; then
+            cat "$plan"
+            echo 'ERROR: Jam dependency graph did not resolve.'
+            exit 1
+          fi
+          if grep -F -e 'application.rsrc' -e 'mime_db' "$plan"; then
+            echo 'ERROR: unrelated MIME database entered the i2c_hid dependency graph.'
+            exit 1
+          fi
+          if grep -F '/boot/develop/lib/x86/kernel.so' "$plan"; then
+            echo 'ERROR: refusing to link against a preinstalled kernel ABI.'
+            exit 1
+          fi
+          if ! grep -F 'kernel.so' "$plan" >/dev/null; then
+            echo 'ERROR: pinned source kernel.so is not part of the link graph.'
+            exit 1
+          fi
+          if ! grep -F 'Slab.cpp' "$plan" >/dev/null; then
+            echo 'ERROR: expected pinned kernel dependency was not resolved.'
+            exit 1
+          fi
+          if ! grep -F 'TouchpadProtocolHandler.cpp' "$plan" >/dev/null; then
+            echo 'ERROR: Precision Touchpad handler is missing from the Jam graph.'
+            exit 1
+          fi
+
+          slab_command="$(grep -F ' -c ' "$plan" | grep -F 'Slab.cpp' | head -n 1 || true)"
+          if [ -z "${slab_command}" ]; then
+            echo 'ERROR: Jam dry-run did not expose the Slab.cpp compile command.'
+            exit 1
+          fi
+          if printf '%s\n' "${slab_command}" | grep -Fq -- '-Werror'; then
+            echo 'ERROR: kernel warning policy did not take effect.'
+            printf '%s\n' "${slab_command}"
+            exit 1
+          fi
+          touchpad_command="$(grep -F ' -c ' "$plan" | grep -F 'TouchpadProtocolHandler.cpp' | head -n 1 || true)"
+          if [ -z "${touchpad_command}" ] || ! printf '%s\n' "${touchpad_command}" | grep -Fq -- '-Werror'; then
+            echo 'ERROR: driver sources are not being compiled with -Werror.'
+            printf '%s\n' "${touchpad_command}"
+            exit 1
+          fi
+
+          echo 'Jam preflight PASS: pinned kernel, touchpad handler, no MIME DB, strict driver warnings.'
+          grep -F -e 'kernel.so' -e 'Slab.cpp' -e 'TouchpadProtocolHandler' "$plan" | tail -n 20
+
+          echo '=== Compile the I2C-HID kernel addon and its pinned kernel dependency ==='
+          NCPU="$(nproc)"
+          if [ "$NCPU" -gt 8 ]; then NCPU=8; fi
+          jam -q -j"$NCPU" -sHAIKU_OUTPUT_DIR="$TOP/generated" i2c_hid
+
+          addon="$(find "$TOP/generated" -type f -path '*/add-ons/kernel/drivers/input/i2c_hid/i2c_hid' | head -n 1)"
+          if [ -z "${addon}" ] || [ ! -s "${addon}" ]; then
+            echo 'ERROR: i2c_hid build output not found'
+            find "$TOP/generated" -type f | grep -E 'i2c_hid' || true
+            exit 1
+          fi
+          mkdir -p "$TOP/../out"
+          cp "${addon}" "$TOP/../out/i2c_hid"
+          ls -lh "$TOP/../out/i2c_hid"
+          CONTAINER_SCRIPT
       - name: Fix output ownership
         shell: bash
         run: |
@@ -178,9 +197,10 @@ jobs:
           RenkuOS base commit: d8089a1293011471dcc71f2b8b0d03f430ecf339
           Upstream fix: PR #1019 (869c70abfbb050a252b883e6cd5f13521e6b9640)
           Target kernel revision: ${REVISION}
-          Kernel ABI link input: kernel.so built from the pinned RenkuOS source tree
-          Build VM: Haiku R1/beta6 (build host only; its kernel.so is not used)
-          Compiler: GCC 13.3.0
+          Kernel ABI link input: kernel.so built from the pinned source tree
+          Cross-toolchain: x86_64-unknown-haiku-gcc 13.3.0
+          Cross-toolchain image: ghcr.io/renkuos/cross-compiler@sha256:4c3b2535cac7eb9e0b436e1386268728ca37e72b293b8f75c11927cc1dd1487f
+          Build host: Linux Docker runner (no R1/beta6 kernel.so used)
           Architecture: x86_64
           Install overlay: /boot/home/config/non-packaged/add-ons/kernel/drivers/input/i2c_hid
           EOF

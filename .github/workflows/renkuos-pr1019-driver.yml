@@ -83,7 +83,7 @@ jobs:
             cd ..
             TOP="$PWD"
             cd src/add-ons/kernel/drivers/input/i2c_hid
-            jam -q -sHAIKU_OUTPUT_DIR="$TOP/generated"
+            jam -q -sHAIKU_OUTPUT_DIR="$TOP/generated" i2c_hid
             addon="$(find "$TOP/generated" -type f -path '*/add-ons/kernel/drivers/input/i2c_hid/i2c_hid' | head -n 1)"
             if [ -z "${addon}" ] || [ ! -s "${addon}" ]; then
               echo 'ERROR: i2c_hid build output not found'

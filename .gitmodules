@@ -1,0 +1,3 @@
+[submodule "renku-source"]
+	path = renku-source
+	url = https://github.com/RenkuOS/Source.git

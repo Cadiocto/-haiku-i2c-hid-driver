@@ -1,0 +1,149 @@
+name: RenkuOS PR 1019 I2C-HID driver
+
+on:
+  push:
+    branches:
+      - renkuos-pr1019-driver
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build RenkuOS i2c_hid (x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Checkout isolated branch and pinned RenkuOS source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: true
+
+      - name: Verify the pinned source and resolve its Haiku revision
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="466de7735faad810518e6e50f3b0b3f870c0f38b"
+          actual="$(git -C renku-source rev-parse HEAD)"
+          echo "RenkuOS source commit: ${actual}"
+          test "${actual}" = "${expected}"
+          revision="$(git -C renku-source describe --dirty --tags --match='hrev*' --abbrev=1 \
+            | sed 's/-g[0-9a-z]\+//' | sed 's/-/+/g')"
+          test -n "${revision}"
+          echo "HAIKU_REVISION=${revision}" >> "$GITHUB_OUTPUT"
+          echo "Pinned source revision: ${revision}"
+
+      - name: Build only the I2C-HID kernel addon
+        shell: bash
+        env:
+          HAIKU_REVISION: ${{ steps.source.outputs.HAIKU_REVISION }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/renkuos/cross-compiler:x86_64-33d46bf5c300bd34cd07c596431e4545c754ac03"
+          docker pull "${image}"
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -w /workspace/renku-source \
+            -e HAIKU_REVISION \
+            "${image}" bash -euo pipefail -c '
+              git config --global --add safe.directory /workspace/renku-source
+              mkdir -p generated.x86_64
+              cd generated.x86_64
+              ../configure \
+                --cross-tools-prefix "/tools/cross-tools-x86_64/bin/x86_64-unknown-haiku-" \
+                --distro-compatibility default
+              jam -q -j"$(nproc)" i2c_hid
+              addon="$(find . -type f -name i2c_hid | head -n 1)"
+              if [ -z "${addon}" ] || [ ! -s "${addon}" ]; then
+                echo "::error::i2c_hid build output not found"
+                find . -type f | grep -E "i2c_hid" || true
+                exit 1
+              fi
+              mkdir -p /workspace/out
+              cp -p "${addon}" /workspace/out/i2c_hid
+              file /workspace/out/i2c_hid
+              ls -lh /workspace/out/i2c_hid
+            '
+
+      - name: Create install and rollback scripts
+        shell: bash
+        env:
+          HAIKU_REVISION: ${{ steps.source.outputs.HAIKU_REVISION }}
+        run: |
+          set -euo pipefail
+          cat > out/BUILD_INFO.txt <<EOF
+          RenkuOS source commit: 466de7735faad810518e6e50f3b0b3f870c0f38b
+          PR #1019 commit: 869c70abfbb050a252b883e6cd5f13521e6b9640
+          Architecture: x86_64
+          HAIKU_REVISION: ${HAIKU_REVISION}
+          Target file: /boot/system/add-ons/kernel/drivers/input/i2c_hid
+          EOF
+          cat > out/install.sh <<'EOF'
+          #!/bin/sh
+          set -eu
+          DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+          TARGET="/boot/system/add-ons/kernel/drivers/input/i2c_hid"
+          BACKUP="${TARGET}.backup-pr1019"
+          EXPECTED="$(awk -F': ' '/^HAIKU_REVISION:/ {print $2}' "$DIR/BUILD_INFO.txt")"
+          RUNNING="$(uname -v | awk '{print $1}')"
+          if [ "$(id -u)" -ne 0 ]; then
+            echo "Открой Terminal, выполни su, затем снова запусти install.sh от root."
+            exit 1
+          fi
+          if [ "$RUNNING" != "$EXPECTED" ]; then
+            echo "ОТКАЗ: версия ядра не совпадает."
+            echo "Драйвер собран для: $EXPECTED"
+            echo "Текущее ядро:       $RUNNING"
+            echo "Не заменяю системный модуль."
+            exit 2
+          fi
+          if [ ! -f "$TARGET" ] || [ ! -s "$DIR/i2c_hid" ]; then
+            echo "Не найден исходный системный модуль или новый i2c_hid."
+            exit 3
+          fi
+          if [ -e "$BACKUP" ]; then
+            echo "Резервная копия уже существует: $BACKUP"
+            echo "Не перезаписываю её."
+            exit 4
+          fi
+          cp -p "$TARGET" "$BACKUP"
+          cp -p "$DIR/i2c_hid" "${TARGET}.new-pr1019"
+          mv "${TARGET}.new-pr1019" "$TARGET"
+          sync
+          echo "Готово. Исходный драйвер сохранён в: $BACKUP"
+          echo "Перезагрузи RenkuOS."
+          EOF
+          cat > out/restore.sh <<'EOF'
+          #!/bin/sh
+          set -eu
+          TARGET="/boot/system/add-ons/kernel/drivers/input/i2c_hid"
+          BACKUP="${TARGET}.backup-pr1019"
+          if [ "$(id -u)" -ne 0 ]; then
+            echo "Открой Terminal и выполни su перед запуском."
+            exit 1
+          fi
+          if [ ! -f "$BACKUP" ]; then
+            echo "Резервная копия не найдена: $BACKUP"
+            exit 2
+          fi
+          cp -p "$BACKUP" "${TARGET}.restore-pr1019"
+          mv "${TARGET}.restore-pr1019" "$TARGET"
+          sync
+          echo "Исходный драйвер восстановлен. Перезагрузи RenkuOS."
+          EOF
+          chmod +x out/install.sh out/restore.sh
+          (cd out && sha256sum i2c_hid > SHA256SUMS)
+          (cd out && zip -9 RenkuOS-i2c-hid-PR1019-x86_64.zip \
+            i2c_hid install.sh restore.sh BUILD_INFO.txt SHA256SUMS)
+          ls -lh out/RenkuOS-i2c-hid-PR1019-x86_64.zip
+
+      - name: Upload ready-to-use ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: RenkuOS-i2c-hid-PR1019-x86_64
+          path: out/RenkuOS-i2c-hid-PR1019-x86_64.zip
+          if-no-files-found: error
+          retention-days: 14

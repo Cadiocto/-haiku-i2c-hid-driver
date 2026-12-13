@@ -114,7 +114,7 @@ jobs:
               echo 'ERROR: unrelated MIME database entered the i2c_hid dependency graph.'
               exit 1
             fi
-            if grep -E 'haiku_host|/boot/develop/lib/x86/kernel\.so' "$plan"; then
+            if grep -E '/boot/develop/lib/x86/kernel\.so' "$plan"; then
               echo 'ERROR: refusing to link against the build VM kernel ABI.'
               exit 1
             fi

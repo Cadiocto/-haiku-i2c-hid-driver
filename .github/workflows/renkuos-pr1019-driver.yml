@@ -2,7 +2,7 @@ name: RenkuOS PR 1019 I2C-HID driver (hrev60072+631)
 
 concurrency:
   group: renkuos-pr1019-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 on:
   push:
@@ -46,7 +46,7 @@ jobs:
           git -C renku-source diff --check
           git -C renku-source diff --stat
 
-      - name: Build i2c_hid against Haiku R1 beta6 toolchain
+      - name: Build i2c_hid against the pinned RenkuOS kernel tree
         uses: vmactions/haiku-vm@v1
         with:
           release: r1beta6
@@ -65,17 +65,28 @@ jobs:
             # override is build/jam/UserBuildConfig, so define it explicitly.
             cat > build/jam/UserBuildConfig <<EOF
             HAIKU_REVISION = "${HAIKU_REVISION}" ;
-            # This kernel add-on does not need BeOS MIME/file attributes. Skipping
-            # SetType/MimeSet/SetVersion avoids pulling in the unrelated MIME DB.
+            # This kernel add-on does not need BeOS MIME/file attributes.
             DONT_USE_BEOS_RULES on i2c_hid = true ;
-            # Build the add-on against the installed kernel import library instead
-            # of rebuilding the whole kernel.so from source.
-            PLATFORM on i2c_hid = haiku_host ;
-            SUPPORTED_PLATFORMS on i2c_hid = haiku_host ;
+            # Keep PLATFORM=haiku: KernelAddon must link against kernel.so built
+            # from this exact pinned source tree, never the beta6 VM's kernel.so.
+            # GCC 13 diagnoses one old debug-only printf in Slab.cpp. Keep the
+            # warning visible, but do not make this one unrelated object fatal.
+            rule UserBuildConfigRulePostBuildTargets
+            {
+                WARNINGS on <src!system!kernel!slab!>Slab.o = 1 ;
+            }
             EOF
             grep -F 'HAIKU_REVISION' build/jam/UserBuildConfig
-            test -s /boot/develop/lib/x86/kernel.so
-            ls -lh /boot/develop/lib/x86/kernel.so
+            echo "=== Verify pinned target compiler ==="
+            gcc_version="$(gcc -dumpfullversion -dumpversion)"
+            gcc_machine="$(gcc -dumpmachine)"
+            echo "GCC version: ${gcc_version}"
+            echo "GCC target:  ${gcc_machine}"
+            test "${gcc_version}" = "13.3.0"
+            case "${gcc_machine}" in
+              *x86_64*haiku*) ;;
+              *) echo "Unexpected GCC target: ${gcc_machine}"; exit 1 ;;
+            esac
             mkdir -p generated
             cd generated
             ../configure --target-arch x86_64
@@ -88,10 +99,60 @@ jobs:
             test -f "build_packages/$package_name/develop/lib/libsupc++.a"
             touch "build_packages/$package_name"
 
-            echo '=== Compile only the I2C-HID kernel addon from its Jamfile ==='
+            echo '=== Prepare the isolated build output ==='
             cd ..
             TOP="$PWD"
+            mkdir -p "$TOP/../out"
             cd src/add-ons/kernel/drivers/input/i2c_hid
+
+            echo '=== Preflight: resolve the complete Jam dependency graph without compiling ==='
+            plan="$TOP/../out/JAM_PLAN.txt"
+            if ! jam -n -sHAIKU_OUTPUT_DIR="$TOP/generated" i2c_hid > "$plan" 2>&1; then
+              cat "$plan"
+              echo 'ERROR: Jam dependency graph did not resolve.'
+              exit 1
+            fi
+            if grep -E 'application\\.rsrc|mime_db' "$plan"; then
+              echo 'ERROR: unrelated MIME database entered the i2c_hid dependency graph.'
+              exit 1
+            fi
+            if grep -E 'haiku_host|/boot/develop/lib/x86/kernel\\.so' "$plan"; then
+              echo 'ERROR: refusing to link against the build VM kernel ABI.'
+              exit 1
+            fi
+            if ! grep -E 'kernel\\.so' "$plan" >/dev/null; then
+              echo 'ERROR: pinned source kernel.so is not part of the link graph.'
+              exit 1
+            fi
+            if ! grep -E 'Slab\\.cpp' "$plan" >/dev/null; then
+              echo 'ERROR: expected pinned kernel dependency was not resolved.'
+              exit 1
+            fi
+            if ! grep -E 'TouchpadProtocolHandler\\.(cpp|o)' "$plan" >/dev/null; then
+              echo 'ERROR: Precision Touchpad handler is missing from the Jam graph.'
+              exit 1
+            fi
+
+            slab_command="$(grep -E ' -c .*Slab\\.cpp' "$plan" | head -n 1 || true)"
+            if [ -z "$slab_command" ]; then
+              echo 'ERROR: Jam dry-run did not expose the Slab.cpp compile command.'
+              exit 1
+            fi
+            if printf '%s\\n' "$slab_command" | grep -q -- '-Werror'; then
+              echo 'ERROR: Slab.o warning override did not take effect.'
+              printf '%s\\n' "$slab_command"
+              exit 1
+            fi
+            touchpad_command="$(grep -E ' -c .*TouchpadProtocolHandler\\.cpp' "$plan" | head -n 1 || true)"
+            if [ -z "$touchpad_command" ] || ! printf '%s\\n' "$touchpad_command" | grep -q -- '-Werror'; then
+              echo 'ERROR: driver sources are not being compiled with -Werror.'
+              printf '%s\\n' "$touchpad_command"
+              exit 1
+            fi
+            echo 'Jam preflight PASS: pinned kernel, touchpad handler, no MIME DB, strict driver warnings.'
+            grep -E 'kernel\\.so|Slab\\.cpp|TouchpadProtocolHandler' "$plan" | tail -n 20
+
+            echo '=== Compile the I2C-HID kernel addon ==='
             jam -q -sHAIKU_OUTPUT_DIR="$TOP/generated" i2c_hid
             addon="$(find "$TOP/generated" -type f -path '*/add-ons/kernel/drivers/input/i2c_hid/i2c_hid' | head -n 1)"
             if [ -z "${addon}" ] || [ ! -s "${addon}" ]; then
@@ -119,6 +180,9 @@ jobs:
           RenkuOS base commit: d8089a1293011471dcc71f2b8b0d03f430ecf339
           Upstream fix: PR #1019 (869c70abfbb050a252b883e6cd5f13521e6b9640)
           Target kernel revision: ${REVISION}
+          Kernel ABI link input: kernel.so built from the pinned RenkuOS source tree
+          Build VM: Haiku R1/beta6 (build host only; its kernel.so is not used)
+          Compiler: GCC 13.3.0
           Architecture: x86_64
           Install overlay: /boot/home/config/non-packaged/add-ons/kernel/drivers/input/i2c_hid
           EOF

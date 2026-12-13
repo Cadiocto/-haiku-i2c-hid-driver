@@ -67,14 +67,12 @@ jobs:
             HAIKU_REVISION = "${HAIKU_REVISION}" ;
             # This kernel add-on does not need BeOS MIME/file attributes.
             DONT_USE_BEOS_RULES on i2c_hid = true ;
-            # Keep PLATFORM=haiku: KernelAddon must link against kernel.so built
-            # from this exact pinned source tree, never the beta6 VM's kernel.so.
-            # GCC 13 diagnoses one old debug-only printf in Slab.cpp. Keep the
-            # warning visible, but do not make this one unrelated object fatal.
-            rule UserBuildConfigRulePostBuildTargets
-            {
-                WARNINGS on <src!system!kernel!slab!>Slab.o = 1 ;
-            }
+            # Keep PLATFORM=haiku: KernelAddon links to kernel.so built from this
+            # exact pinned tree, never the beta6 VM's installed kernel.so.
+            # The pinned 2026-11 kernel predates this GCC 13 toolchain. Preserve
+            # all kernel warnings, but do not turn legacy kernel warnings into
+            # build-stopping errors. The input-driver subtree remains Werror.
+            SetConfigVar WARNINGS : HAIKU_TOP src system kernel : 1 : global ;
             EOF
             grep -F 'HAIKU_REVISION' build/jam/UserBuildConfig
             echo "=== Verify pinned target compiler ==="

@@ -12,6 +12,11 @@ OUTPUT_DIR=/src/out
 CROSS_PREFIX=/tools/cross-tools-x86_64/bin/x86_64-unknown-haiku-
 TARGET_CC="${CROSS_PREFIX}gcc"
 
+# The checkout is mounted from the host runner and owned by its UID. The
+# cross-toolchain container runs as root, so explicitly trust only these paths.
+git config --global --add safe.directory /src
+git config --global --add safe.directory /src/renku-source
+
 echo "BUILD_SCRIPT_START"
 echo "EXPECTED_SOURCE=${EXPECTED_SOURCE}"
 echo "HAIKU_REVISION=${HAIKU_REVISION}"

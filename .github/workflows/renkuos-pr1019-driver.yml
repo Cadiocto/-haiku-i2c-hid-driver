@@ -79,18 +79,20 @@ jobs:
             test -f "build_packages/$package_name/develop/lib/libsupc++.a"
             touch "build_packages/$package_name"
 
-            echo '=== Compile the I2C-HID kernel addon ==='
-            jam -q i2c_hid
-            addon="$(find . -type f -name i2c_hid | head -n 1)"
+            echo '=== Compile only the I2C-HID kernel addon from its Jamfile ==='
+            cd ..
+            TOP="$PWD"
+            cd src/add-ons/kernel/drivers/input/i2c_hid
+            jam -q -sHAIKU_OUTPUT_DIR="$TOP/generated"
+            addon="$(find "$TOP/generated" -type f -path '*/add-ons/kernel/drivers/input/i2c_hid/i2c_hid' | head -n 1)"
             if [ -z "${addon}" ] || [ ! -s "${addon}" ]; then
               echo 'ERROR: i2c_hid build output not found'
-              find . -type f | grep -E 'i2c_hid' || true
+              find "$TOP/generated" -type f | grep -E 'i2c_hid' || true
               exit 1
             fi
-            cd ..
-            mkdir -p ../out
-            cp "${addon}" ../out/i2c_hid
-            ls -lh ../out/i2c_hid
+            mkdir -p "$TOP/../out"
+            cp "${addon}" "$TOP/../out/i2c_hid"
+            ls -lh "$TOP/../out/i2c_hid"
 
       - name: Fix output ownership
         shell: bash
